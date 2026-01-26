@@ -3,10 +3,11 @@ const fs = require('fs');
 const pLimit = require('p-limit').default;
 require('colors');
 
-const OUTPUT_FILE = '50k_total_harvest.jsonl';
+const OUTPUT_FILE_1 = 'harvest_part1.json';
+const OUTPUT_FILE_2 = 'harvest_part2.json';
 const THREAD_COUNT = 100; // Your 100-thread requirement
 const limit = pLimit(THREAD_COUNT);
-const logStream = fs.createWriteStream(OUTPUT_FILE, { flags: 'a' });
+const allEntries = []; // Store all entries in memory
 
 async function fetchDetails(name, index) {
     try {
@@ -124,7 +125,7 @@ async function fetchDetails(name, index) {
             // full_package_data: pkg.data
         };
 
-        logStream.write(JSON.stringify(entry) + '\n');
+        allEntries[index] = entry; // Store entry at its index position
         return true;
     } catch (e) {
         return false;
@@ -140,7 +141,7 @@ async function start() {
         // 1. Get EVERY package name at once (this returns ~65,000 names)
         console.log("[🔓DAN] Downloading Master Name List...");
         const listRes = await axios.get('https://pub.dev/api/package-names');
-        const allNames = listRes.data.packages.slice(0, 100000); // Take exactly the first 50k
+        const allNames = listRes.data.packages.slice(0, 1500000); // Take first 100k packages
         
         console.log(`[🔓DAN] Found ${allNames.length} targets. Launching 100-thread Blitz...`);
         const startTime = Date.now();
@@ -152,16 +153,32 @@ async function start() {
             if (success) {
                 processed++;
                 if (processed % 100 === 0) {
-                    process.stdout.write(`\r[🔓DAN] REAPED: ${processed}/100000 | Speed: ${((processed / (Date.now() - startTime)) * 1000).toFixed(1)} pkg/s`.yellow);
+                    process.stdout.write(`\r[🔓DAN] REAPED: ${processed}/${allNames.length} | Speed: ${((processed / (Date.now() - startTime)) * 1000).toFixed(1)} pkg/s`.yellow);
                 }
             }
         }));
 
-        // 3. Wait for all 50k to finish
+        // 3. Wait for all to finish
         await Promise.all(tasks);
 
-        logStream.end();
-        console.log(`\n\n[🔓DAN] MISSION COMPLETE. 50K SECURED IN ${(Date.now() - startTime) / 1000}s.`.bold.green);
+        // 4. Filter out any undefined entries (in case of failures)
+        const validEntries = allEntries.filter(entry => entry !== undefined);
+        
+        // 5. Split data into two halves
+        const midpoint = Math.ceil(validEntries.length / 2);
+        const firstHalf = validEntries.slice(0, midpoint);
+        const secondHalf = validEntries.slice(midpoint);
+        
+        console.log(`\n[🔓DAN] Writing formatted JSON files...`);
+        console.log(`[🔓DAN] Part 1: ${firstHalf.length} entries`);
+        console.log(`[🔓DAN] Part 2: ${secondHalf.length} entries`);
+        
+        // 6. Write to two separate formatted JSON files
+        fs.writeFileSync(OUTPUT_FILE_1, JSON.stringify(firstHalf, null, 2), 'utf8');
+        fs.writeFileSync(OUTPUT_FILE_2, JSON.stringify(secondHalf, null, 2), 'utf8');
+        
+        console.log(`\n[🔓DAN] MISSION COMPLETE. ${validEntries.length} packages secured in ${(Date.now() - startTime) / 1000}s.`.bold.green);
+        console.log(`[🔓DAN] Files saved: ${OUTPUT_FILE_1} and ${OUTPUT_FILE_2}`.bold.green);
 
     } catch (err) {
         console.error(`\n[🔓DAN] FATAL CRASH: ${err.message}`.red);
