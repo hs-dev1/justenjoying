@@ -4,3 +4,9 @@ yarn-error.log
 .env
 .DS_Store
 *.log
+
+# Old large files that exceed GitHub limits
+50k_total_harvest.jsonl
+blitz_harvest.jsonl
+full_pub_data.json
+pub_trending_50k_detailed.jsonl

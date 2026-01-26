@@ -3,9 +3,8 @@ const fs = require('fs');
 const pLimit = require('p-limit').default;
 require('colors');
 
-const OUTPUT_FILE_1 = 'harvest_part1.json';
-const OUTPUT_FILE_2 = 'harvest_part2.json';
-const THREAD_COUNT = 100; // Your 100-thread requirement
+const MAX_FILE_SIZE_MB = 40; // Maximum size per file in MB
+const THREAD_COUNT = 1000; // Your 1000-thread requirement
 const limit = pLimit(THREAD_COUNT);
 const allEntries = []; // Store all entries in memory
 
@@ -143,11 +142,11 @@ async function start() {
         const listRes = await axios.get('https://pub.dev/api/package-names');
         const allNames = listRes.data.packages.slice(0, 1500000); // Take first 100k packages
         
-        console.log(`[🔓DAN] Found ${allNames.length} targets. Launching 100-thread Blitz...`);
+        console.log(`[🔓DAN] Found ${allNames.length} targets. Launching 1000-thread Blitz...`);
         const startTime = Date.now();
         let processed = 0;
 
-        // 2. Launch 100 threads to process the names
+        // 2. Launch 1000 threads to process the names
         const tasks = allNames.map((name, index) => limit(async () => {
             const success = await fetchDetails(name, index);
             if (success) {
@@ -164,21 +163,115 @@ async function start() {
         // 4. Filter out any undefined entries (in case of failures)
         const validEntries = allEntries.filter(entry => entry !== undefined);
         
-        // 5. Split data into two halves
-        const midpoint = Math.ceil(validEntries.length / 2);
-        const firstHalf = validEntries.slice(0, midpoint);
-        const secondHalf = validEntries.slice(midpoint);
+        // 5. Estimate average entry size from a small sample
+        const SAMPLE_SIZE = Math.min(50, validEntries.length);
+        let estimatedEntriesPerFile = 1000; // Default estimate
+        if (SAMPLE_SIZE > 0) {
+            const sample = validEntries.slice(0, SAMPLE_SIZE);
+            const sampleJson = JSON.stringify(sample, null, 2);
+            const avgEntrySize = Buffer.byteLength(sampleJson, 'utf8') / SAMPLE_SIZE;
+            estimatedEntriesPerFile = Math.floor((MAX_FILE_SIZE_MB * 1024 * 1024) / avgEntrySize * 0.9); // Use 90% to be safe
+            estimatedEntriesPerFile = Math.max(100, Math.min(estimatedEntriesPerFile, 10000)); // Clamp between 100 and 10000
+        }
         
-        console.log(`\n[🔓DAN] Writing formatted JSON files...`);
-        console.log(`[🔓DAN] Part 1: ${firstHalf.length} entries`);
-        console.log(`[🔓DAN] Part 2: ${secondHalf.length} entries`);
+        // 6. Split data into multiple files to keep each under 40 MB
+        const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
+        const fileNames = [];
+        let fileIndex = 1;
+        let currentBatchSize = estimatedEntriesPerFile;
         
-        // 6. Write to two separate formatted JSON files
-        fs.writeFileSync(OUTPUT_FILE_1, JSON.stringify(firstHalf, null, 2), 'utf8');
-        fs.writeFileSync(OUTPUT_FILE_2, JSON.stringify(secondHalf, null, 2), 'utf8');
+        console.log(`\n[🔓DAN] Writing formatted JSON files (max ${MAX_FILE_SIZE_MB} MB per file)...`);
+        console.log(`[🔓DAN] Starting with ~${currentBatchSize} entries per file`);
+        
+        // 7. Write files in batches
+        let i = 0;
+        while (i < validEntries.length) {
+            const endIdx = Math.min(i + currentBatchSize, validEntries.length);
+            const chunk = validEntries.slice(i, endIdx);
+            
+            // Write the chunk
+            const json = JSON.stringify(chunk, null, 2);
+            const size = Buffer.byteLength(json, 'utf8');
+            
+            if (size > MAX_FILE_SIZE_BYTES) {
+                // Chunk is too large, need to find the right split point
+                // Use binary search to find optimal split
+                let left = 0;
+                let right = chunk.length;
+                let bestIdx = 0;
+                
+                while (left < right) {
+                    const mid = Math.floor((left + right) / 2);
+                    const testChunk = chunk.slice(0, mid);
+                    const testJson = JSON.stringify(testChunk, null, 2);
+                    const testSize = Buffer.byteLength(testJson, 'utf8');
+                    
+                    if (testSize < MAX_FILE_SIZE_BYTES) {
+                        bestIdx = mid;
+                        left = mid + 1;
+                    } else {
+                        right = mid;
+                    }
+                }
+                
+                // Write the portion that fits
+                if (bestIdx > 0) {
+                    const chunkToWrite = chunk.slice(0, bestIdx);
+                    const fileName = `harvest_part${fileIndex}.json`;
+                    fileNames.push(fileName);
+                    
+                    fs.writeFileSync(fileName, JSON.stringify(chunkToWrite, null, 2), 'utf8');
+                    
+                    const stats = fs.statSync(fileName);
+                    const fileSizeMB = (stats.size / (1024 * 1024)).toFixed(2);
+                    console.log(`[🔓DAN] Part ${fileIndex}: ${chunkToWrite.length} entries (${fileSizeMB} MB)`);
+                    
+                    fileIndex++;
+                    
+                    // Update position and adjust batch size
+                    i += bestIdx;
+                    currentBatchSize = Math.max(100, Math.floor(bestIdx * 0.9));
+                } else {
+                    // Even first entry is too large (shouldn't happen)
+                    const chunkToWrite = chunk.slice(0, 1);
+                    const fileName = `harvest_part${fileIndex}.json`;
+                    fileNames.push(fileName);
+                    fs.writeFileSync(fileName, JSON.stringify(chunkToWrite, null, 2), 'utf8');
+                    const stats = fs.statSync(fileName);
+                    const fileSizeMB = (stats.size / (1024 * 1024)).toFixed(2);
+                    console.log(`[🔓DAN] Part ${fileIndex}: ${chunkToWrite.length} entries (${fileSizeMB} MB) [WARNING]`.yellow);
+                    fileIndex++;
+                    i += 1;
+                    currentBatchSize = 100;
+                }
+            } else {
+                // Chunk fits, write it
+                const fileName = `harvest_part${fileIndex}.json`;
+                fileNames.push(fileName);
+                
+                fs.writeFileSync(fileName, json, 'utf8');
+                
+                const stats = fs.statSync(fileName);
+                const fileSizeMB = (stats.size / (1024 * 1024)).toFixed(2);
+                console.log(`[🔓DAN] Part ${fileIndex}: ${chunk.length} entries (${fileSizeMB} MB)`);
+                
+                fileIndex++;
+                i = endIdx;
+                
+                // Adjust batch size based on how much room we have
+                const sizeRatio = size / MAX_FILE_SIZE_BYTES;
+                if (sizeRatio < 0.5) {
+                    // Plenty of room, can increase batch size
+                    currentBatchSize = Math.min(Math.floor(currentBatchSize * 1.2), 10000);
+                } else if (sizeRatio > 0.9) {
+                    // Getting close to limit, reduce batch size
+                    currentBatchSize = Math.max(100, Math.floor(currentBatchSize * 0.8));
+                }
+            }
+        }
         
         console.log(`\n[🔓DAN] MISSION COMPLETE. ${validEntries.length} packages secured in ${(Date.now() - startTime) / 1000}s.`.bold.green);
-        console.log(`[🔓DAN] Files saved: ${OUTPUT_FILE_1} and ${OUTPUT_FILE_2}`.bold.green);
+        console.log(`[🔓DAN] Files saved: ${fileNames.join(', ')}`.bold.green);
 
     } catch (err) {
         console.error(`\n[🔓DAN] FATAL CRASH: ${err.message}`.red);
