@@ -5,6 +5,10 @@ yarn-error.log
 .DS_Store
 *.log
 
+# Harvest files - too large for GitHub
+harvest*.json
+*.jsonl
+
 # Old large files that exceed GitHub limits
 50k_total_harvest.jsonl
 blitz_harvest.jsonl
