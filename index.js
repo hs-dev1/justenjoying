@@ -18,7 +18,7 @@ async function fetchDetails(name, index) {
 
         const latest = pkg.data.latest;
         const p = latest.pubspec;
-
+        
         const entry = {
             id: index + 1,
             name: pkg.data.name,
